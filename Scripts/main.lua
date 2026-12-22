@@ -10,6 +10,7 @@ local TalentIdByIndex = {}
 local SelectTalentByIndexAfterCombat
 
 local dndOn = false
+local aoPanelActive = false
 local avatarId
 local isInCombat = object.IsInCombat
 
@@ -135,21 +136,6 @@ local function LoadModulesToPanel()
     return index
 end
 
-local function OnClickButton()
-    if DnD:IsDragging() then
-        return
-    end
-
-end
-
-local function OnAoPanelClickButton(params)
-    if params.sender ~= nil and params.sender ~= addonName then
-        return
-    end
-
-    OnClickButton()
-end
-
 local function OnRightClickButton()
     if DnD:IsDragging() then
         return
@@ -168,25 +154,36 @@ local function OnRightClickButton()
     dndOn = not dndOn
 end
 
-local function OnAoPanelRightClickButton(params)
-    if params.sender ~= nil and params.sender ~= addonName then
-        return
-    end
+local function IsAoPanel(name)
+    local id = name:lower():gsub('^useraddon/', '')
+    return id == 'aopanel' or id == 'aopanelmod' or id == 'aopanelmodfetish'
+        or id == 'aopanelmod (fetish)'
+end
 
-    OnRightClickButton()
+local function OnAoPanelRightClickButton(params)
+    if aoPanelActive and params.sender == addonName then
+        OnRightClickButton()
+    end
 end
 
 local function OnAoPanelStart()
-    local SetVal = { val = userMods.ToWString('EMS') }
-    local params = { header = SetVal, ptype = 'button', size = 30 }
-    userMods.SendEvent('AOPANEL_SEND_ADDON', {
-        name = addonName, sysName = addonName, param = params
+    -- AO Panel rebuilds all buttons when another addon is enabled or disabled.
+    local ok, sent = pcall(common.SendUserModsEvent or common.SendEvent, 'AOPANEL_SEND_ADDON', {
+        name = addonName,
+        sysName = addonName,
+        param = {header = {val = userMods.ToWString('EMS')}, ptype = 'button', size = 38}
     })
+    aoPanelActive = ok and sent ~= false
+    OpenConfigButton:Show(not aoPanelActive)
+end
 
-    common.RegisterEventHandler(OnAoPanelClickButton, 'AOPANEL_BUTTON_LEFT_CLICK')
-    common.RegisterEventHandler(OnAoPanelRightClickButton, 'AOPANEL_BUTTON_RIGHT_CLICK')
-
-    OpenConfigButton:Show(false)
+local function OnAddonLoadStateChanged(params)
+    if not aoPanelActive or not IsAoPanel(params.name) then return end
+    if params.state == ADDON_STATE_NOT_LOADED or params.state == ADDON_STATE_UNLOADING
+            or params.state == ADDON_STATE_RELOADING then
+        aoPanelActive = false
+        OpenConfigButton:Show(true)
+    end
 end
 
 local function CreatePanel()
@@ -215,6 +212,16 @@ local function CreateConfigButton()
 
     common.RegisterReactionHandler(OnRightClickButton, 'EVENT_ON_CONFIG_BUTTON_RIGHT_CLICK')
     common.RegisterEventHandler(OnAoPanelStart, 'AOPANEL_START')
+    common.RegisterEventHandler(OnAoPanelRightClickButton, 'AOPANEL_BUTTON_RIGHT_CLICK')
+    common.RegisterEventHandler(OnAddonLoadStateChanged, 'EVENT_ADDON_LOAD_STATE_CHANGED')
+
+    -- EMS may be enabled after an older panel has already broadcast START.
+    for _, addon in ipairs(common.GetStateManagedAddons()) do
+        if addon.state == ADDON_STATE_LOADED and IsAoPanel(addon.name) then
+            OnAoPanelStart()
+            break
+        end
+    end
 end
 
 local function Run()
