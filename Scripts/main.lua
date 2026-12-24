@@ -58,8 +58,10 @@ local function AddItem(unlock, index)
 end
 
 local function SelectTalent(talentIndex)
+    if not avatar.IsExist() then return end
     local exoMountId = mount.GetExoMount()
-    local talents = mount.GetSelectedTalents(exoMountId)
+    local talents = exoMountId and mount.GetSelectedTalents(exoMountId)
+    if not talents or not next(talents) then return end
     talents[#talents] = TalentIdByIndex[talentIndex]
 
     mount.SelectTalents(exoMountId, talents)
@@ -110,13 +112,19 @@ local function invertTable(t)
     return s
 end
 
-local function LoadModulesToPanel()
-    local availableTalents = mount.GetAvailableTalents(mount.GetExoMount())
+-- Collect the data before CreatePanel consumes the one-use widget template.
+local function GetModulesToDisplay(exoMountId)
+    local availableTalents = mount.GetAvailableTalents(exoMountId)
+    local slot = availableTalents and availableTalents[#availableTalents]
+    if not slot or not slot.talents or not next(slot.talents) then return end
+
     local modulesIndexesByNames = invertTable(modules)
     local modulesToDisplay = {}
 
-    for _, talentId in pairs(availableTalents[#availableTalents].talents) do
-        local unlock = avatar.GetUnlockInfo(talentId:GetInfo().unlock)
+    for _, talentId in pairs(slot.talents) do
+        local info = talentId:GetInfo()
+        local unlock = info and info.unlock and avatar.GetUnlockInfo(info.unlock)
+        if not unlock or not unlock.name then return end
         local moduleName = userMods.FromWString(StripTags(unlock.name))
         if modulesIndexesByNames[moduleName] ~= nil then
             modulesToDisplay[modulesIndexesByNames[moduleName]] = {
@@ -126,6 +134,11 @@ local function LoadModulesToPanel()
         end
     end
 
+    -- An incomplete slot list can end on a different group of talents.
+    if next(modulesToDisplay) then return modulesToDisplay end
+end
+
+local function LoadModulesToPanel(modulesToDisplay)
     local index = 0
     for _, talentInfo in pairs(modulesToDisplay) do
         AddItem(talentInfo.unlock, index)
@@ -186,7 +199,7 @@ local function OnAddonLoadStateChanged(params)
     end
 end
 
-local function CreatePanel()
+local function CreatePanel(modulesToDisplay)
     Panel = mainForm:GetChildUnchecked('ItemsPanel', false)
     Panel:SetBackgroundColor({ a = 0.0 })
 
@@ -197,7 +210,7 @@ local function CreatePanel()
     DnD.Init(Panel, nil, true)
     DnD.Remove(Panel)
 
-    local loaded = LoadModulesToPanel()
+    local loaded = LoadModulesToPanel(modulesToDisplay)
     local CommonPanelPlacement = Panel:GetPlacementPlain();
     CommonPanelPlacement.sizeY = config['ICON_SIZE']
     CommonPanelPlacement.sizeX = config['ICON_SIZE'] * loaded + 20
@@ -224,17 +237,51 @@ local function CreateConfigButton()
     end
 end
 
-local function Run()
+local startupEvents = { 'EVENT_AVATAR_CREATED', 'EVENT_STABLE_MOUNTS_CHANGED', 'EVENT_AVATAR_UNLOCKS_CHANGED' }
+local retriesLeft = 0
+local OnRetry
+
+local function TryStart()
+    if Panel or not avatar.IsExist() then return end
+
     avatarId = avatar.GetId()
+    local exoMountId = avatarId and mount.GetExoMount()
+    local modulesToDisplay = exoMountId and GetModulesToDisplay(exoMountId)
+    if not modulesToDisplay then
+        -- The stable may arrive after the avatar without a separate notification.
+        if retriesLeft == 0 then
+            retriesLeft = 10
+            common.RegisterEventHandler(OnRetry, 'EVENT_SECOND_TIMER')
+        end
+        return
+    end
 
-    mainForm:Show(false)
+    for _, event in ipairs(startupEvents) do
+        common.UnRegisterEventHandler(TryStart, event)
+    end
+    if retriesLeft > 0 then
+        common.UnRegisterEventHandler(OnRetry, 'EVENT_SECOND_TIMER')
+        retriesLeft = 0
+    end
 
-    CreatePanel()
+    CreatePanel(modulesToDisplay)
     CreateConfigButton()
-
     common.RegisterEventHandler(UpdateModuleAfterCombatIsFinished, 'EVENT_OBJECT_COMBAT_STATUS_CHANGED', {objectId = avatarId})
-
     mainForm:Show(true)
 end
 
-Run()
+OnRetry = function()
+    TryStart()
+    if retriesLeft > 0 then
+        retriesLeft = retriesLeft - 1
+        if retriesLeft == 0 then
+            common.UnRegisterEventHandler(OnRetry, 'EVENT_SECOND_TIMER')
+        end
+    end
+end
+
+mainForm:Show(false)
+for _, event in ipairs(startupEvents) do
+    common.RegisterEventHandler(TryStart, event)
+end
+TryStart()
